@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -27,6 +28,8 @@ func Serve() error {
 	s.AddTool(toolCreateTask(), handleCreateTask)
 	s.AddTool(toolCompleteTask(), handleCompleteTask)
 	s.AddTool(toolDeleteTask(), confirmed(handleDeleteTask))
+	s.AddTool(toolDeleteTasks(), confirmed(handleDeleteTasks))
+	s.AddTool(toolFindDuplicates(), handleFindDuplicates)
 	return server.ServeStdio(s)
 }
 
@@ -49,6 +52,8 @@ func toolListTasks() mcp.Tool {
 		mcp.WithDescription("List tasks from the local cache, optionally filtered by list or status."),
 		mcp.WithString("list", mcp.Description("Filter by reminder list name")),
 		mcp.WithString("status", mcp.Description("'needsAction' (default) or 'completed' or 'all'")),
+		mcp.WithBoolean("overdue", mcp.Description("Only tasks due before today")),
+		mcp.WithString("due_before", mcp.Description("Only tasks due on or before this date (YYYY-MM-DD)")),
 	)
 }
 
@@ -153,7 +158,35 @@ func handleListTasks(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
+	var limit time.Time // exclusive
+	if v := req.GetString("due_before", ""); v != "" {
+		d, err := time.ParseInLocation("2006-01-02", v, time.Local)
+		if err != nil {
+			return mcp.NewToolResultError("invalid due_before, want YYYY-MM-DD"), nil
+		}
+		limit = d.AddDate(0, 0, 1)
+	}
+	if req.GetBool("overdue", false) {
+		now := time.Now()
+		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+		if limit.IsZero() || today.Before(limit) {
+			limit = today
+		}
+	}
+	if !limit.IsZero() {
+		tasks = dueBefore(tasks, limit)
+	}
 	return mcp.NewToolResultText(formatTasks(tasks, "Tasks")), nil
+}
+
+func dueBefore(tasks []models.Task, limit time.Time) []models.Task {
+	var out []models.Task
+	for _, t := range tasks {
+		if t.DueDate != nil && t.DueDate.Before(limit) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func handleSync(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -257,6 +290,113 @@ func handleDeleteTask(_ context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 		return mcp.NewToolResultError("delete failed: " + err.Error()), nil
 	}
 	return mcp.NewToolResultText(fmt.Sprintf("Deleted: %s", title)), nil
+}
+
+func toolDeleteTasks() mcp.Tool {
+	return mcp.NewTool("delete_tasks",
+		confirmParam,
+		mcp.WithDescription("Delete several tasks in one go. List them to the user and get approval first. Each entry removes one reminder, so a duplicate keeps its twin."),
+		mcp.WithArray("tasks",
+			mcp.Required(),
+			mcp.Description("Tasks to delete"),
+			mcp.Items(map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"title": map[string]any{"type": "string"}, "list": map[string]any{"type": "string"}},
+				"required":   []string{"title", "list"},
+			}),
+		),
+	)
+}
+
+func handleDeleteTasks(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	var args struct {
+		Tasks []struct {
+			Title string `json:"title"`
+			List  string `json:"list"`
+		} `json:"tasks"`
+	}
+	if err := req.BindArguments(&args); err != nil || len(args.Tasks) == 0 {
+		return mcp.NewToolResultError("tasks must be a non-empty list of {title, list}"), nil
+	}
+	s, err := store.New(config.DBPath(), config.Shared())
+	if err == nil {
+		defer s.Close()
+	}
+	var report []string
+	for _, a := range args.Tasks {
+		if a.Title == "" || a.List == "" {
+			report = append(report, fmt.Sprintf("Skipped %q: title and list are required", a.Title))
+		} else if err := tasks.Delete(s, a.Title, a.List); err != nil {
+			report = append(report, fmt.Sprintf("Failed: %s (%v)", a.Title, err))
+		} else {
+			report = append(report, fmt.Sprintf("Deleted: %s [%s]", a.Title, a.List))
+		}
+	}
+	return mcp.NewToolResultText(strings.Join(report, "\n")), nil
+}
+
+func toolFindDuplicates() mcp.Tool {
+	return mcp.NewTool("find_duplicates",
+		mcp.WithDescription("Find open tasks that appear more than once (same title and due date, across lists; a short 'Prefix: ' is ignored). Read only."),
+	)
+}
+
+func handleFindDuplicates(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	s, err := store.New(config.DBPath(), config.Shared())
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	defer s.Close()
+	open, err := s.ListTasks(context.Background(), store.ListFilter{Status: "needsAction"})
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	groups := duplicates(open)
+	if len(groups) == 0 {
+		return mcp.NewToolResultText("No duplicates."), nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d duplicate groups:\n", len(groups))
+	for _, g := range groups {
+		b.WriteString("\n")
+		for _, t := range g {
+			due := ""
+			if t.DueDate != nil {
+				due = "  (due " + t.DueDate.Format("2006-01-02") + ")"
+			}
+			fmt.Fprintf(&b, "  [%s] %s%s\n", t.List, t.Title, due)
+		}
+	}
+	return mcp.NewToolResultText(b.String()), nil
+}
+
+var titlePrefix = regexp.MustCompile(`^[^\s:]{2,20}:\s+`)
+
+// duplicates groups tasks with the same title and due day. Recurring chores
+// with different due dates are not duplicates.
+func duplicates(open []models.Task) [][]models.Task {
+	index := map[string]int{}
+	var groups [][]models.Task
+	for _, t := range open {
+		key := strings.Join(strings.Fields(strings.ToLower(titlePrefix.ReplaceAllString(t.Title, ""))), " ")
+		if t.DueDate != nil {
+			key += "|" + t.DueDate.Format("2006-01-02")
+		}
+		i, ok := index[key]
+		if !ok {
+			i = len(groups)
+			index[key] = i
+			groups = append(groups, nil)
+		}
+		groups[i] = append(groups[i], t)
+	}
+	var out [][]models.Task
+	for _, g := range groups {
+		if len(g) > 1 {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
