@@ -458,11 +458,13 @@ Restart Claude Desktop. taskctl will appear as a connected tool server.
 |------|-------------|
 | `today_tasks` | Returns tasks due today or overdue |
 | `week_tasks` | Returns tasks due this week (Monday through Sunday) |
-| `list_tasks` | Returns tasks, optionally filtered by list name or status |
+| `list_tasks` | Returns tasks, optionally filtered by list name, status, `overdue` or `due_before` |
 | `sync` | Triggers a sync from Apple Reminders |
 | `create_task` | Creates a task with title, list, due date, and notes |
 | `complete_task` | Marks a task completed by title |
 | `delete_task` | Deletes a task by title |
+| `delete_tasks` | Deletes several tasks; each entry removes one reminder (`confirm`) |
+| `find_duplicates` | Open tasks with the same title and due date, across lists |
 
 ### AI workflow examples
 
