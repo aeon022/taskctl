@@ -106,6 +106,10 @@ func Delete(s *store.Store, title, list string) error {
 		}
 		_ = s.DeleteByID(ctx, t.ID)
 		_ = s.AddPendingDelete(ctx, t)
+		// The guard only covers the call below. Left in place it would hide
+		// a twin with the same title (or, on failure, the task itself) for
+		// 14 days.
+		defer func() { _ = s.ClearPendingDelete(ctx, t.Title, t.List) }()
 	}
 
 	if err := reminders.DeleteTask(t); err != nil {
