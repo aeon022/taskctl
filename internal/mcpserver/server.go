@@ -392,7 +392,14 @@ func duplicates(open []models.Task) [][]models.Task {
 	}
 	var out [][]models.Task
 	for _, g := range groups {
-		if len(g) > 1 {
+		// "Arbeit: Bericht" and "Privat: Bericht" are two different tasks
+		prefixes := map[string]bool{}
+		for _, t := range g {
+			if p := strings.ToLower(titlePrefix.FindString(t.Title)); p != "" {
+				prefixes[p] = true
+			}
+		}
+		if len(g) > 1 && len(prefixes) < 2 {
 			out = append(out, g)
 		}
 	}

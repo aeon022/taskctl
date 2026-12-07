@@ -419,7 +419,8 @@ tell application "Reminders"
 	repeat with a in accounts
 		try
 			set theList to list "%s" of a
-			set matchedTasks to (reminders in theList whose name is "%s")
+			set matchedTasks to (reminders in theList whose name is "%s" and completed is false)
+			if (count of matchedTasks) is 0 then set matchedTasks to (reminders in theList whose name is "%s")
 			if (count of matchedTasks) > 0 then
 				delete item 1 of matchedTasks
 				set wasDeleted to true
@@ -429,7 +430,7 @@ tell application "Reminders"
 	end repeat
 end tell
 return wasDeleted as string
-`, applescript.Escape(listName), applescript.Escape(t.Title))
+`, applescript.Escape(listName), applescript.Escape(t.Title), applescript.Escape(t.Title))
 	out, err := applescript.Run(script)
 	if err != nil {
 		return err
@@ -491,7 +492,7 @@ end tell
 
 func parseTasks(raw string) []models.Task {
 	var tasks []models.Task
-	for _, block := range strings.Split(raw, "---TASK---") {
+	for _, block := range strings.Split(clean(strings.ReplaceAll(raw, "\r", "\n")), "---TASK---") {
 		block = strings.TrimSpace(block)
 		if block == "" {
 			continue
