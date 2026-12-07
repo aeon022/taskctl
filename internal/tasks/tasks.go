@@ -7,6 +7,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/aeon022/missionctl-core/activity"
@@ -78,6 +79,10 @@ func Complete(s *store.Store, title, list string) error {
 	}
 
 	if err := reminders.CompleteTask(&models.Task{Title: title, List: list}); err != nil {
+		// nothing to retry: keeping the guard would complete a later twin
+		if s != nil && errors.Is(err, reminders.ErrNotFound) {
+			_ = s.ClearPendingStatus(ctx, title, list)
+		}
 		return err
 	}
 

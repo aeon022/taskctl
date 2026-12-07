@@ -1,6 +1,7 @@
 package reminders
 
 import (
+	"errors"
 	"fmt"
 	"github.com/aeon022/missionctl-core/applescript"
 	"os"
@@ -255,6 +256,9 @@ func ensureCreateScript() (string, error) {
 	return p, nil
 }
 
+// ErrNotFound means no open reminder with that title exists in the list.
+var ErrNotFound = errors.New("no open reminder with that title in this list")
+
 // CreateTask, CompleteTask and DeleteTask are the provider writes. They are
 // variables so tests can swap them and never touch the real Reminders app.
 var (
@@ -342,13 +346,17 @@ tell application "Reminders"
 			set matchedTasks to (reminders in theList whose name is "%s" and completed is false)
 			if (count of matchedTasks) > 0 then
 				set completed of item 1 of matchedTasks to true
-				return
+				return "ok"
 			end if
 		end try
 	end repeat
 end tell
+return "missing"
 `, applescript.Escape(listName), applescript.Escape(t.Title))
-	_, err := applescript.Run(script)
+	out, err := applescript.Run(script)
+	if err == nil && strings.TrimSpace(out) != "ok" {
+		return ErrNotFound
+	}
 	return err
 }
 
