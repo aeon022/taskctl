@@ -562,6 +562,10 @@ func (m Model) renderStatusBar() string {
 	if m.deleteTarget != nil {
 		return ansi.Truncate(fmt.Sprintf("  Delete %q?  %sconfirm  any cancel", m.deleteTarget.Title, styleKey.Render("y")+":"), max(w, 0), "…")
 	}
+	if m.sideFocus { // only the sidebar's own keys work there, so only those are shown
+		return "  " + statusbar.Line(inner, statusbar.Hints(inner,
+			[2]string{"↑/↓", "list"}, [2]string{"enter", "open"}, [2]string{"→/esc", "back to tasks"}, [2]string{"q", "quit"}), "")
+	}
 	doneLabel := "show done"
 	if m.tab == tabDone {
 		doneLabel = "hide done"
